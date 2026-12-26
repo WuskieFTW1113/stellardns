@@ -97,6 +97,10 @@ const DEFAULT_CONFIG = {
   dohCanaryNxdomain: true,        // serve use-application-dns.net as NXDOMAIN (disables Firefox DoH)
   clientAcl: [],                  // e.g. ['192.168.0.0/16','10.0.0.0/8'] — empty = allow all
   rateLimitPerClientQps: 0,       // 0 = disabled
+  // Default rewrite targets for categories created later (console "Add category",
+  // a move-domain into a new category, and the uklans import). Empty = passthrough.
+  defaultCacheTarget: '',
+  defaultCacheTarget6: '',
   categories: {
     // LANCache-style consistent rewrites: every domain in `domains` answers with `target` (A) / `target6` (AAAA).
     // Suffix match: 'steamcontent.com' matches lancache.steamcontent.com etc. Toggle with `enabled`.
@@ -167,6 +171,10 @@ function loadConfig() {
   if (!cfg.web.apiToken) {
     cfg.web.apiToken = crypto.randomBytes(24).toString('hex');
   }
+  // Defaults for new cache categories are IP literals; trim stray whitespace so a
+  // hand-edited config cannot make new categories resolve to nothing.
+  cfg.defaultCacheTarget = String(cfg.defaultCacheTarget || '').trim();
+  cfg.defaultCacheTarget6 = String(cfg.defaultCacheTarget6 || '').trim();
   fs.writeFileSync(CONFIG_PATH, JSON.stringify(cfg, null, 2));
   return cfg;
 }
@@ -1371,8 +1379,8 @@ async function importUklans() {
     const existing = config.categories[svc.name];
     config.categories[svc.name] = {
       enabled: existing ? existing.enabled : true,
-      target: (existing && existing.target) ? existing.target : (config.defaultCacheTarget || ''),
-      target6: (existing && existing.target6) ? existing.target6 : '',
+      target: (existing && existing.target) ? String(existing.target).trim() : String(config.defaultCacheTarget || '').trim(),
+      target6: (existing && existing.target6) ? String(existing.target6).trim() : String(config.defaultCacheTarget6 || '').trim(),
       domains: [...domains]
     };
     results[svc.name] = domains.size;
@@ -2660,6 +2668,7 @@ const webServer = http.createServer(async (req, res) => {
           happyEyeballs: config.happyEyeballs, filterAAAA: config.filterAAAA, workers: config.workers,
           blockedResponse: config.blockedResponse, blockPageIP: config.blockPageIP,
           sinkholeIP: config.sinkholeIP || '', sinkholeIPv6: config.sinkholeIPv6 || '',
+          defaultCacheTarget: config.defaultCacheTarget || '', defaultCacheTarget6: config.defaultCacheTarget6 || '',
           blockingPausedUntil: Number(config.blockingPausedUntil || 0), clientNames: config.clientNames || {},
           clientAcl: config.clientAcl, rateLimitPerClientQps: config.rateLimitPerClientQps,
           internalZones: config.internalZones,
@@ -2677,9 +2686,18 @@ const webServer = http.createServer(async (req, res) => {
     if (u.pathname === '/api/category' && req.method === 'POST') {
       const { category, target, target6, domains } = await readBody(req);
       if (!category) return json(res, 400, { error: 'category required' });
-      const c = config.categories[category] || (config.categories[category] = { enabled: true, target: '', target6: '', domains: [] });
-      if (target !== undefined) c.target = target;
-      if (target6 !== undefined) c.target6 = target6;
+      const cleanTarget = target === undefined ? undefined : String(target == null ? '' : target).trim();
+      if (cleanTarget && net.isIP(cleanTarget) !== 4) return json(res, 400, { error: 'target must be empty or an IPv4 address' });
+      const cleanTarget6 = target6 === undefined ? undefined : String(target6 == null ? '' : target6).trim();
+      if (cleanTarget6 && !net.isIPv6(cleanTarget6)) return json(res, 400, { error: 'target6 must be empty or an IPv6 address' });
+      const c = config.categories[category] || (config.categories[category] = {
+        enabled: true,
+        target: config.defaultCacheTarget || '',
+        target6: config.defaultCacheTarget6 || '',
+        domains: []
+      });
+      if (cleanTarget !== undefined) c.target = cleanTarget;
+      if (cleanTarget6 !== undefined) c.target6 = cleanTarget6;
       if (Array.isArray(domains)) c.domains = domains.map(d => d.toLowerCase());
       saveConfig(); invalidateCategoryIndex();
       return json(res, 200, c);
@@ -2702,7 +2720,7 @@ const webServer = http.createServer(async (req, res) => {
       const d = String(domain || '').toLowerCase();
       if (from && config.categories[from]) config.categories[from].domains = config.categories[from].domains.filter(x => x !== d);
       if (to) {
-        const c = config.categories[to] || (config.categories[to] = { enabled: true, target: config.defaultCacheTarget || '', target6: '', domains: [] });
+        const c = config.categories[to] || (config.categories[to] = { enabled: true, target: config.defaultCacheTarget || '', target6: config.defaultCacheTarget6 || '', domains: [] });
         if (!c.domains.includes(d)) c.domains.push(d);
       }
       saveConfig(); invalidateCategoryIndex();
@@ -2834,9 +2852,18 @@ const webServer = http.createServer(async (req, res) => {
     }
     if (u.pathname === '/api/import-uklans' && req.method === 'POST') {
       const body = await readBody(req);
-      if (body.defaultTarget) config.defaultCacheTarget = body.defaultTarget;
+      if (body.defaultTarget) {
+        const d4 = String(body.defaultTarget).trim();
+        if (d4 && net.isIP(d4) !== 4) return json(res, 400, { error: 'defaultTarget must be an IPv4 address' });
+        config.defaultCacheTarget = d4;
+      }
+      if (body.defaultTarget6 !== undefined) {
+        const d6 = String(body.defaultTarget6 || '').trim();
+        if (d6 && !net.isIPv6(d6)) return json(res, 400, { error: 'defaultTarget6 must be an IPv6 address' });
+        config.defaultCacheTarget6 = d6;
+      }
       const r = await importUklans();
-      return json(res, 200, { imported: r, categories: Object.keys(config.categories).length });
+      return json(res, 200, { imported: r, categories: Object.keys(config.categories).length, defaultCacheTarget: config.defaultCacheTarget || '', defaultCacheTarget6: config.defaultCacheTarget6 || '' });
     }
     if (u.pathname === '/api/subnetpolicies' && req.method === 'GET') return json(res, 200, config.subnetPolicies || []);
     if (u.pathname === '/api/subnetpolicies' && req.method === 'POST') {
@@ -2887,12 +2914,15 @@ const webServer = http.createServer(async (req, res) => {
       if ('blockPageIP' in b && b.blockPageIP && net.isIP(String(b.blockPageIP).trim()) !== 4) return json(res, 400, { error: 'blockPageIP must be a valid IPv4 address' });
       if ('sinkholeIP' in b && b.sinkholeIP && net.isIP(String(b.sinkholeIP).trim()) !== 4) return json(res, 400, { error: 'sinkholeIP must be a valid IPv4 address' });
       if ('sinkholeIPv6' in b && b.sinkholeIPv6 && net.isIP(String(b.sinkholeIPv6).trim()) !== 6) return json(res, 400, { error: 'sinkholeIPv6 must be a valid IPv6 address' });
+      if ('defaultCacheTarget' in b && b.defaultCacheTarget && net.isIP(String(b.defaultCacheTarget).trim()) !== 4) return json(res, 400, { error: 'defaultCacheTarget must be a valid IPv4 address' });
+      if ('defaultCacheTarget6' in b && b.defaultCacheTarget6 && net.isIP(String(b.defaultCacheTarget6).trim()) !== 6) return json(res, 400, { error: 'defaultCacheTarget6 must be a valid IPv6 address' });
       const allowTop = ['race','ecs','ecsPrefixV4','ecsPrefixV6','qnameMinimization','happyEyeballs','filterAAAA',
         'dnssec','rebindingProtection','rebindingAllow','dnsCookies','caseRandomization','failoverJitter',
         'dohCanaryNxdomain','blockedResponse','blockPageIP','sinkholeIP','sinkholeIPv6','blockingPausedUntil','clientNames','clientAcl','rateLimitPerClientQps',
-        'internalZones','workers','hedge','hedgeDelayMs','internalTtlCap','internalServeStale'];
+        'internalZones','workers','hedge','hedgeDelayMs','internalTtlCap','internalServeStale','defaultCacheTarget','defaultCacheTarget6'];
       for (const k of allowTop) if (k in b) config[k] = b[k];
       if ('blockPageIP' in config) config.blockPageIP = String(config.blockPageIP || '').trim();
+      for (const k of ['defaultCacheTarget', 'defaultCacheTarget6']) if (k in config) config[k] = String(config[k] == null ? '' : config[k]).trim();
       if (b.cache && typeof b.cache === 'object') config.cache = { ...config.cache, ...b.cache };
       saveConfig();
       if (global.__sdBroadcastReload) global.__sdBroadcastReload();

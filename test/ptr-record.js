@@ -14,7 +14,7 @@ const DATA = path.join(ROOT, '.ptr-record-data');
 const DNS_PORT = 1058, WEB_PORT = 5388, REV_PORT = 15358;
 const TOKEN = 'ptr-token-0123456789abcdef';
 const QNAME = '10.9.168.192.in-addr.arpa';
-const PTR_NAME = 'stellardns.stellarad.internal';
+const PTR_NAME = 'stellardns.ad.stellarhomelab.net';
 
 function findPtr(file) {
   const cfg = JSON.parse(fs.readFileSync(path.join(ROOT, file), 'utf8'));

@@ -87,7 +87,7 @@
     {
       "name": "10.9.168.192.in-addr.arpa",
       "type": "PTR",
-      "data": "stellardns.stellarad.internal",
+      "data": "stellardns.ad.stellarhomelab.net",
       "ttl": 3600
     }
   ],
