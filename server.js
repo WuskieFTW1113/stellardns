@@ -2914,8 +2914,14 @@ const webServer = http.createServer(async (req, res) => {
       if ('blockPageIP' in b && b.blockPageIP && net.isIP(String(b.blockPageIP).trim()) !== 4) return json(res, 400, { error: 'blockPageIP must be a valid IPv4 address' });
       if ('sinkholeIP' in b && b.sinkholeIP && net.isIP(String(b.sinkholeIP).trim()) !== 4) return json(res, 400, { error: 'sinkholeIP must be a valid IPv4 address' });
       if ('sinkholeIPv6' in b && b.sinkholeIPv6 && net.isIP(String(b.sinkholeIPv6).trim()) !== 6) return json(res, 400, { error: 'sinkholeIPv6 must be a valid IPv6 address' });
-      if ('defaultCacheTarget' in b && b.defaultCacheTarget && net.isIP(String(b.defaultCacheTarget).trim()) !== 4) return json(res, 400, { error: 'defaultCacheTarget must be a valid IPv4 address' });
-      if ('defaultCacheTarget6' in b && b.defaultCacheTarget6 && net.isIP(String(b.defaultCacheTarget6).trim()) !== 6) return json(res, 400, { error: 'defaultCacheTarget6 must be a valid IPv6 address' });
+      if ('defaultCacheTarget' in b) {
+        const v = String(b.defaultCacheTarget == null ? '' : b.defaultCacheTarget).trim();
+        if (v && net.isIP(v) !== 4) return json(res, 400, { error: 'defaultCacheTarget must be a valid IPv4 address' });
+      }
+      if ('defaultCacheTarget6' in b) {
+        const v = String(b.defaultCacheTarget6 == null ? '' : b.defaultCacheTarget6).trim();
+        if (v && net.isIP(v) !== 6) return json(res, 400, { error: 'defaultCacheTarget6 must be a valid IPv6 address' });
+      }
       const allowTop = ['race','ecs','ecsPrefixV4','ecsPrefixV6','qnameMinimization','happyEyeballs','filterAAAA',
         'dnssec','rebindingProtection','rebindingAllow','dnsCookies','caseRandomization','failoverJitter',
         'dohCanaryNxdomain','blockedResponse','blockPageIP','sinkholeIP','sinkholeIPv6','blockingPausedUntil','clientNames','clientAcl','rateLimitPerClientQps',
