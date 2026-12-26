@@ -326,11 +326,29 @@ function fileLog(entry) {
 }
 function rotateLogs(logPath) {
   logStream.end(); logStream = null; logBytes = 0;
-  for (let i = config.log.keepFiles - 1; i >= 1; i--) {
-    const from = `${logPath}.${i}`, to = `${logPath}.${i + 1}`;
-    if (fs.existsSync(from)) fs.renameSync(from, to);
+  // Every worker writes the same queries.log. Rotate under a directory lock so two workers
+  // cannot rename the same file, which crashed one with ENOENT on restart.
+  const lock = logPath + '.rotate';
+  let locked = false;
+  for (let attempt = 0; attempt < 2 && !locked; attempt++) {
+    try { fs.mkdirSync(lock); locked = true; }
+    catch (e) {
+      try {
+        if (Date.now() - fs.statSync(lock).mtimeMs > 30000) { fs.rmdirSync(lock); continue; }
+      } catch {}
+      break;   // another worker is rotating; this worker reopens on its next flush
+    }
   }
-  if (fs.existsSync(logPath)) fs.renameSync(logPath, `${logPath}.1`);
+  if (!locked) return;
+  try {
+    if (!fs.existsSync(logPath) || fs.statSync(logPath).size < config.log.maxFileBytes) return;
+    for (let i = config.log.keepFiles - 1; i >= 1; i--) {
+      const from = `${logPath}.${i}`, to = `${logPath}.${i + 1}`;
+      try { if (fs.existsSync(from)) fs.renameSync(from, to); } catch {}
+    }
+    if (fs.existsSync(logPath)) fs.renameSync(logPath, `${logPath}.1`);
+  } catch (e) { console.error('[log] rotate failed:', e.message); }
+  finally { try { fs.rmdirSync(lock); } catch {} }
 }
 
 // ---------------------------------------------------------------- policy engine
@@ -364,7 +382,7 @@ async function refreshBlocklists(force = false) {
   let anyFail = false;
   for (const bl of lists) {
     try {
-      const text = await fetchUrl(bl.url, 20000);
+      const text = await fetchUrlWithRetry(bl.url);
       const parsed = parseBlocklistText(text);
       if (parsed.size === 0) throw new Error('parsed 0 entries — refusing suspicious empty list');
       meta[bl.name || bl.url] = parsed.size;
@@ -394,6 +412,17 @@ function loadBlocklistFromDisk() {
       console.log(`[blocklist] restored ${blockSet.size} entries from last-good snapshot`);
     }
   } catch (e) { console.error('[blocklist] restore failed:', e.message); }
+}
+
+async function fetchUrlWithRetry(url, attempts = 3, timeout = 30000) {
+  for (let attempt = 1; ; attempt++) {
+    try { return await fetchUrl(url, timeout); }
+    catch (e) {
+      if (attempt >= attempts) throw e;
+      console.warn(`[blocklist] ${url}: ${e.message}; retry ${attempt}/${attempts - 1}`);
+      await new Promise(r => setTimeout(r, 1000 * attempt));
+    }
+  }
 }
 
 function fetchUrl(url, timeout = 15000, redirects = 5) {
@@ -1501,8 +1530,11 @@ function negativeSoa(qname) {
 function blockAnswer(q, meta, matchTag) {
   const mode = config.blockedResponse;
   const ttl = stealthTtl(q.name);
-  if (mode === 'blockpage' && config.blockPageIP && q.type === 'A') {
-    return { rcode: 'NOERROR', answers: [{ name: q.name, type: 'A', ttl: 60, data: config.blockPageIP }], disp: `blocked-page:${matchTag}` };
+  // Validate here too: config.json can be hand-edited or restored from a backup, and a
+  // non-IPv4 value makes dnsPacket.encode throw on every blocked A query.
+  const blockIP = String(config.blockPageIP || '').trim();
+  if (mode === 'blockpage' && net.isIP(blockIP) === 4 && q.type === 'A') {
+    return { rcode: 'NOERROR', answers: [{ name: q.name, type: 'A', ttl: 60, data: blockIP }], disp: `blocked-page:${matchTag}` };
   }
   if (mode === 'sinkhole') {
     if (q.type === 'A' || q.type === 'AAAA') {
@@ -2852,6 +2884,7 @@ const webServer = http.createServer(async (req, res) => {
     }
     if (u.pathname === '/api/settings' && req.method === 'POST') {
       const b = await readBody(req);
+      if ('blockPageIP' in b && b.blockPageIP && net.isIP(String(b.blockPageIP).trim()) !== 4) return json(res, 400, { error: 'blockPageIP must be a valid IPv4 address' });
       if ('sinkholeIP' in b && b.sinkholeIP && net.isIP(String(b.sinkholeIP).trim()) !== 4) return json(res, 400, { error: 'sinkholeIP must be a valid IPv4 address' });
       if ('sinkholeIPv6' in b && b.sinkholeIPv6 && net.isIP(String(b.sinkholeIPv6).trim()) !== 6) return json(res, 400, { error: 'sinkholeIPv6 must be a valid IPv6 address' });
       const allowTop = ['race','ecs','ecsPrefixV4','ecsPrefixV6','qnameMinimization','happyEyeballs','filterAAAA',
@@ -2859,6 +2892,7 @@ const webServer = http.createServer(async (req, res) => {
         'dohCanaryNxdomain','blockedResponse','blockPageIP','sinkholeIP','sinkholeIPv6','blockingPausedUntil','clientNames','clientAcl','rateLimitPerClientQps',
         'internalZones','workers','hedge','hedgeDelayMs','internalTtlCap','internalServeStale'];
       for (const k of allowTop) if (k in b) config[k] = b[k];
+      if ('blockPageIP' in config) config.blockPageIP = String(config.blockPageIP || '').trim();
       if (b.cache && typeof b.cache === 'object') config.cache = { ...config.cache, ...b.cache };
       saveConfig();
       if (global.__sdBroadcastReload) global.__sdBroadcastReload();

@@ -173,5 +173,12 @@
   "rebindingAllowlist": [],
   "dnsCookies": true,
   "failoverJitter": true,
-  "localRecords": []
+  "localRecords": [
+    {
+      "name": "10.9.168.192.in-addr.arpa",
+      "type": "PTR",
+      "data": "stellardns.stellarad.internal",
+      "ttl": 3600
+    }
+  ]
 }

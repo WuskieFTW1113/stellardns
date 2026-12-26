@@ -113,8 +113,8 @@ async function main() {
   }
   if (!up) fail('server did not start');
 
-  let fails = 0;
-  const check = (name, ok, detail) => { console.log(`  ${ok ? 'PASS' : 'FAIL'}  ${name}${detail ? ' — ' + detail : ''}`); if (!ok) fails++; };
+  let fails = 0, checks = 0;
+  const check = (name, ok, detail) => { checks++; console.log(`  ${ok ? 'PASS' : 'FAIL'}  ${name}${detail ? ' — ' + detail : ''}`); if (!ok) fails++; };
 
   // 1) hedging: slow forwarder is first, so a sequential resolver would take ~1200ms
   let t0 = Date.now();
@@ -159,8 +159,17 @@ async function main() {
   const flooredTtl = (floored.answers || [])[0]?.ttl;
   check('enabled floor raises short TTL', typeof flooredTtl === 'number' && flooredTtl >= 30, `${flooredTtl}s`);
 
+  // 7) blockPageIP must be an IPv4 literal, whether it is typed into the console or sent
+  //    to the API. A hostname here used to be handed out as an A answer and fail encoding.
+  const badPage = await post('/api/settings', { blockPageIP: 'block.example.com' });
+  check('non-IPv4 blockPageIP is rejected', /blockPageIP must be a valid IPv4 address/.test(badPage.error || ''), JSON.stringify(badPage));
+  const goodPage = await post('/api/settings', { blockPageIP: ' 192.0.2.9 ' });
+  const pageCfg = await get('/api/stats');
+  check('valid blockPageIP is accepted and trimmed', goodPage.ok === true && pageCfg.config && pageCfg.config.blockPageIP === '192.0.2.9',
+    `ok=${goodPage.ok} saved=${pageCfg.config && JSON.stringify(pageCfg.config.blockPageIP)}`);
+
   await cleanup();
-  console.log(`\n  ${6 - fails} passed, ${fails} failed`);
+  console.log(`\n  ${checks - fails} passed, ${fails} failed`);
   fs.rmSync(DATA, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
   process.exit(fails ? 1 : 0);
 }
