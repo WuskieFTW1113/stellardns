@@ -3,6 +3,7 @@
  * LANCache-style static rewrites (no lancache-dns), launcher toggles,
  * AdGuard blocklists, never-cache-failures, circuit breakers, serve-stale,
  * query coalescing, EDNS 1232, snapshot persistence, query log, web UI.
+ * LOCAL-PATCH: ipv6-rewrite-ui-and-cache-targets — protected from console self-update.
  */
 'use strict';
 
@@ -2324,6 +2325,24 @@ const UPDATE_DIR = path.join(DATA_DIR, 'update');
 const UPDATE_STAGE = path.join(UPDATE_DIR, 'stage');
 const UPDATE_HOSTS = new Set(['api.github.com', 'raw.githubusercontent.com', 'github.com', 'objects.githubusercontent.com', 'codeload.github.com']);
 const UPDATE_MAX_BYTES = 16 * 1024 * 1024;
+// Local changes the published upstream files do not carry. A staged update and a rollback
+// backup must both contain these markers before the updater may replace the live files.
+const LOCAL_PATCH_MARKER = 'LOCAL-PATCH: ipv6-rewrite-ui-and-cache-targets';
+const LOCAL_PATCH_REQUIREMENTS = [
+  { dest: 'server.js', markers: [LOCAL_PATCH_MARKER, 'defaultCacheTarget6', 'defaultCacheTarget6 must be a valid IPv6 address', 'defaultTarget6 must be an IPv6 address'] },
+  { dest: path.join('public', 'index.html'), markers: [LOCAL_PATCH_MARKER, 'id="def_ip6"', 'id="newcat6"', 'function setTarget6', 'function loadDefaults', 'function saveDefaults'] }
+];
+function localPatchProblems(candidates) {
+  const problems = [];
+  for (const req of LOCAL_PATCH_REQUIREMENTS) {
+    const s = candidates.find(x => x.dest === req.dest);
+    if (!s || !fs.existsSync(s.path)) { problems.push(req.dest + ' is missing'); continue; }
+    let text;
+    try { text = fs.readFileSync(s.path, 'utf8'); } catch { problems.push('cannot read ' + req.dest); continue; }
+    if (!req.markers.every(m => text.includes(m))) problems.push(req.dest + ' lacks the local IPv6 rewrite/cache-target changes');
+  }
+  return problems;
+}
 const updateState = {
   phase: 'idle', message: 'never checked', version: '', tag: '', startedAt: 0, finishedAt: 0,
   available: null, log: []
@@ -2457,7 +2476,11 @@ async function applyUpdate(requested) {
     } else {
       updateLog('no SHA256SUMS published in this tag — relying on TLS and the syntax check');
     }
-    updateState.phase = 'applying'; updateState.message = 'validating';
+    updateState.phase = 'applying'; updateState.message = 'checking local changes';
+    const localProblems = localPatchProblems(staged);
+    if (localProblems.length) throw new Error('update blocked — it would overwrite local IPv6 rewrite and cache-target changes: ' + localProblems.join('; '));
+    updateLog('local IPv6 rewrite and cache-target changes present in release');
+    updateState.message = 'validating';
     const syntax = spawnSync(process.execPath, ['--check', staged[0].path], { encoding: 'utf8', timeout: 20000 });
     if (syntax.status !== 0) {
       throw new Error('new server.js failed node --check: ' + String(syntax.stderr || '').trim().split('\n').slice(0, 3).join(' '));
@@ -2497,6 +2520,13 @@ function rollbackUpdate() {
   try { last = JSON.parse(fs.readFileSync(p, 'utf8')); } catch { throw new Error('update journal is unreadable'); }
   if (!last.backup || !fs.existsSync(path.join(last.backup, 'server.js'))) {
     throw new Error('the backup for ' + (last.from || 'the previous version') + ' is missing');
+  }
+  const backupProblems = localPatchProblems([
+    { dest: 'server.js', path: path.join(last.backup, 'server.js') },
+    { dest: path.join('public', 'index.html'), path: path.join(last.backup, 'public', 'index.html') }
+  ]);
+  if (backupProblems.length) {
+    throw new Error('rollback blocked — the backup would overwrite local IPv6 rewrite and cache-target changes: ' + backupProblems.join('; '));
   }
   for (const f of ['server.js', path.join('public', 'index.html')]) {
     const src = path.join(last.backup, f);

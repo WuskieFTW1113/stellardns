@@ -1,4 +1,5 @@
 <!doctype html>
+<!-- LOCAL-PATCH: ipv6-rewrite-ui-and-cache-targets — protected from console self-update. -->
 <html lang="en">
 <head>
 <meta charset="utf-8">
@@ -334,11 +335,18 @@ button:focus-visible,input:focus-visible,select:focus-visible,textarea:focus-vis
     <section data-view="rewrites" class="hidden">
       <div class="panel">
         <h2><span class="ic">⇄</span> LANCache rewrites &amp; launcher toggles</h2>
-        <div class="desc">Each category answers with your cache IP for every domain it owns — a consistent static rewrite, no lancache-dns container. Toggle a launcher off to return NXDOMAIN.</div>
+        <div class="desc">Each category answers with your cache IPv4/IPv6 addresses for every domain it owns — a consistent static rewrite, no lancache-dns container. Toggle a launcher off to return NXDOMAIN.</div>
         <div id="cats"></div>
+        <div class="row" style="margin-top:10px">
+          <span class="desc" style="margin:0">Defaults for new categories</span>
+          <input id="def_ip" placeholder="cache IPv4" aria-label="Default cache IPv4 address" style="max-width:160px">
+          <input id="def_ip6" placeholder="cache IPv6" aria-label="Default cache IPv6 address" style="max-width:200px">
+          <button class="ghost" onclick="saveDefaults()">Save defaults</button>
+        </div>
         <div class="row" style="margin-top:14px">
           <input id="newcat" placeholder="new category name" style="max-width:200px">
-          <input id="newcat_ip" placeholder="cache IPv4" style="max-width:160px">
+          <input id="newcat_ip" placeholder="cache IPv4 (blank = default)" style="max-width:160px">
+          <input id="newcat6" placeholder="cache IPv6 (blank = default)" style="max-width:200px">
           <button onclick="addCategory()">Add category</button>
           <button class="ghost" onclick="importUklans()">Import full uklans list</button>
         </div>
@@ -595,7 +603,7 @@ button:focus-visible,input:focus-visible,select:focus-visible,textarea:focus-vis
     <section data-view="updates" class="hidden">
       <div class="panel">
         <h2><span class="ic">⤒</span> Resolver updates</h2>
-        <div class="desc">Install a published release from GitHub without SSH. The new <span class="mono">server.js</span> is syntax-checked before it replaces the running one, the current files are backed up first, and the service restarts itself. Only https URLs on github.com and raw.githubusercontent.com are ever fetched.</div>
+        <div class="desc">Install a published release from GitHub without SSH. The new <span class="mono">server.js</span> is syntax-checked before it replaces the running one, the current files are backed up first, and the service restarts itself. Only https URLs on github.com and raw.githubusercontent.com are ever fetched. Local IPv6 rewrite and cache-target changes are protected: an update or rollback that would remove them is refused.</div>
         <div class="cards" id="upd_cards"></div>
         <div class="row">
           <button onclick="checkUpdate()" id="upd_check">Check for updates</button>
@@ -662,7 +670,7 @@ $$('#nav a').forEach(a=>a.onclick=()=>{
 let statsTimer,logTimer;let qpsHistory=[],lastQueryCount=null,lastStatsAt=0,CLIENT_NAMES={};
 async function boot(){
   await refreshStats();await refreshLog();
-  await Promise.all([loadCategories(),loadBlocklists(),loadAllowlist(),loadZones(),loadUpstreams(),loadUsers(),loadAccess(),loadSettings(),loadRaw(),loadUpdate()]);
+  await Promise.all([loadCategories(),loadBlocklists(),loadAllowlist(),loadZones(),loadUpstreams(),loadUsers(),loadAccess(),loadSettings(),loadDefaults(),loadRaw(),loadUpdate()]);
   clearInterval(statsTimer);clearInterval(logTimer);
   statsTimer=setInterval(refreshStats,3000);logTimer=setInterval(refreshLog,4000);
   setInterval(()=>{ const s=document.querySelector('section[data-view="analytics"]');
@@ -777,6 +785,7 @@ async function loadCategories(){
     <div class="tg ${c.enabled?'on':''}" onclick="toggleCat('${name}',this)"></div>
     <div class="nm">${name}<small>${c.domains.length} domains</small></div>
     <input class="tgt" value="${c.target||''}" placeholder="cache IPv4 (blank = passthrough)" onchange="setTarget('${name}',this.value)">
+    <input class="tgt" value="${c.target6||''}" placeholder="cache IPv6 (blank = IPv4 only)" onchange="setTarget6('${name}',this.value)">
     <div class="acts"><button class="ghost sm" onclick="renameCat('${name}')">rename</button>
     <button class="danger sm" onclick="delCat('${name}')">delete</button></div></div>`).join('')||'<div class="empty">No categories yet — add one or import the uklans list.</div>';
   const sel=$('#ed_cat');const cur=sel.value;
@@ -785,17 +794,23 @@ async function loadCategories(){
 }
 async function toggleCat(name,el){const on=!el.classList.contains('on');el.classList.toggle('on',on);
   await api('/api/toggle',{method:'POST',body:JSON.stringify({category:name,enabled:on})});loadCategories();}
-async function setTarget(name,v){await api('/api/category',{method:'POST',body:JSON.stringify({category:name,target:v.trim()})});flash('Saved '+name+' → '+(v.trim()||'passthrough'));}
-async function addCategory(){const category=$('#newcat').value.trim(),target=$('#newcat_ip').value.trim();if(!category)return;
-  await api('/api/category',{method:'POST',body:JSON.stringify({category,target,domains:[]})});
-  $('#newcat').value='';$('#newcat_ip').value='';loadCategories();flash('Added '+category);}
+async function setTarget(name,v){const t=v.trim();const r=await api('/api/category',{method:'POST',body:JSON.stringify({category:name,target:t})});if(r.error){flash(r.error);loadCategories();return;}flash('Saved '+name+' → '+(t||'passthrough'));}
+async function setTarget6(name,v){const t=v.trim();const r=await api('/api/category',{method:'POST',body:JSON.stringify({category:name,target6:t})});if(r.error){flash(r.error);loadCategories();return;}flash('Saved '+name+' → '+(t||'IPv4 only'));}
+let defaultsLoaded=false;
+async function loadDefaults(){try{const s=await api('/api/stats');const c=(s&&s.config)||{};$('#def_ip').value=c.defaultCacheTarget||'';$('#def_ip6').value=c.defaultCacheTarget6||'';defaultsLoaded=true;}catch{defaultsLoaded=false;}}
+async function saveDefaults(){if(!defaultsLoaded){flash('Defaults not loaded yet — reload before saving');return;}const body={defaultCacheTarget:$('#def_ip').value.trim(),defaultCacheTarget6:$('#def_ip6').value.trim()};const r=await api('/api/settings',{method:'POST',body:JSON.stringify(body)});if(r.error){flash(r.error);return;}flash('Defaults saved');}
+async function addCategory(){const category=$('#newcat').value.trim(),target=$('#newcat_ip').value.trim(),target6=$('#newcat6').value.trim();if(!category)return;
+  const body={category,domains:[]};if(target)body.target=target;if(target6)body.target6=target6;
+  await api('/api/category',{method:'POST',body:JSON.stringify(body)});
+  $('#newcat').value='';$('#newcat_ip').value='';$('#newcat6').value='';loadCategories();flash('Added '+category);}
 async function renameCat(from){const to=prompt('Rename "'+from+'" to:',from);if(!to||to===from)return;
   const r=await api('/api/category/rename',{method:'POST',body:JSON.stringify({from,to})});
   if(r.error)flash(r.error);else{flash('Renamed to '+to);loadCategories();}}
 async function delCat(name){if(!confirm('Delete category "'+name+'" and its domains?'))return;
   await api('/api/category/delete',{method:'POST',body:JSON.stringify({category:name})});loadCategories();flash('Deleted '+name);}
-async function importUklans(){const t=prompt('Cache IP for imported categories (blank = passthrough):','');
-  flash('Importing uklans list…');const r=await api('/api/import-uklans',{method:'POST',body:JSON.stringify(t?{defaultTarget:t.trim()}:{})});
+async function importUklans(){const t=prompt('Cache IPv4 for imported categories (blank = keep current):','');if(t===null)return;const t6=prompt('Cache IPv6 for imported categories (blank = keep current):','');if(t6===null)return;
+  const body={};if(t.trim())body.defaultTarget=t.trim();if(t6.trim())body.defaultTarget6=t6.trim();
+  flash('Importing uklans list…');const r=await api('/api/import-uklans',{method:'POST',body:JSON.stringify(body)});
   flash('Imported '+Object.keys(r.imported||{}).length+' categories');loadCategories();}
 function renderDomains(){
   const cat=$('#ed_cat').value;const c=CATS[cat];if(!c){$('#domlist').innerHTML='';return;}
