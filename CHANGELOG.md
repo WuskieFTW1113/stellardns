@@ -1,5 +1,18 @@
 # StellarDNS — Changelog
 
+## v26.0.2 — Sirius patch 2
+
+**Local stability fixes and IPv6 rewrite controls.** Ports the v24.1 fixes: blocklist downloads
+make up to three attempts before keeping the last good list; query-log rotation is serialized
+across workers so a restart cannot crash with ENOENT; `blockPageIP` is validated as IPv4 in
+settings and on the block path; and the local private PTR record now points at
+`stellardns.ad.stellarhomelab.net`. New `defaultCacheTarget`/`defaultCacheTarget6` settings
+supply target addresses for categories created later, and the console restores the IPv6
+rewrite fields (per-category `target6`, defaults editor, new-category/import IPv6 fields).
+Console updates and rollback refuse any release or backup that would remove the local IPv6
+rewrite/cache-target markers. `APP_VERSION` and the installer are 26.0.2; the Windows client
+is unchanged at 26.0.0. No config changes are required.
+
 ## v26.0.1 — Sirius patch
 
 **Opt-in client TTL floor.** v26.0.0 aged cached answers to their remaining lifetime, which

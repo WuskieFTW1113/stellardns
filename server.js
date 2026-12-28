@@ -2314,7 +2314,7 @@ function saveConfig(opts) {
   if (!opts.noBroadcast && !_savingConfig && global.__sdBroadcastReload) global.__sdBroadcastReload();
 }
 
-const APP_VERSION = '26.0.1';
+const APP_VERSION = '26.0.2';
 const APP_CODENAME = 'Sirius';
 
 // ---------------------------------------------------------------- self-update
